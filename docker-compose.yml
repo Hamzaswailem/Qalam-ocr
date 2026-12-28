@@ -1,0 +1,43 @@
+# Runs Qalam OCR in a container. Storage is bind-mounted to ./storage on the
+# host, so uploaded PDFs, generated Markdown and the SQLite DB are plain files:
+#
+#   /app/storage/pdf/{uuid}.pdf      <->  ./storage/pdf/{uuid}.pdf
+#   /app/storage/markdown/{uuid}.md  <->  ./storage/markdown/{uuid}.md
+#   /app/storage/app.db              <->  ./storage/app.db
+#
+# The API has NO authentication. It is published on 127.0.0.1 only by default;
+# put it behind your own gateway before exposing it anywhere else.
+#
+#   docker compose up -d --build
+#   docker compose logs -f qalam
+#   docker compose down            # data stays in ./storage
+services:
+  qalam:
+    build: .
+    image: qalam-ocr:latest
+    container_name: qalam-ocr
+    ports:
+      - "${QALAM_BIND_ADDRESS:-127.0.0.1}:${QALAM_HOST_PORT:-8000}:8000"
+    environment:
+      VISION_PROVIDER: "${VISION_PROVIDER:-openrouter}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENROUTER_MODEL: "${OPENROUTER_MODEL:-qwen/qwen3-vl-235b-a22b-instruct}"
+      MAX_CONCURRENT_REQUESTS: "${MAX_CONCURRENT_REQUESTS:-3}"
+      REQUESTS_PER_MINUTE: "${REQUESTS_PER_MINUTE:-20}"
+      RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-3}"
+      QALAM_CORS_ORIGINS: "${QALAM_CORS_ORIGINS:-[]}"
+      QALAM_LOG_LEVEL: "${QALAM_LOG_LEVEL:-INFO}"
+    volumes:
+      - "${QALAM_STORAGE_DIR:-./storage}:/app/storage"
+    restart: unless-stopped
+
+    # The image runs as uid 1000. If the container can't write to ./storage on a
+    # Linux host, run `sudo chown -R 1000:1000 storage`.
+
+    # --- Fully offline (Ollama on the Docker host) -------------------------
+    #   environment:
+    #     VISION_PROVIDER: "ollama"
+    #     QALAM_OLLAMA_URL: "http://host.docker.internal:11434/api/generate"
+    #     QALAM_OLLAMA_MODEL: "qwen2.5vl:7b"
+    #   extra_hosts:
+    #     - "host.docker.internal:host-gateway"

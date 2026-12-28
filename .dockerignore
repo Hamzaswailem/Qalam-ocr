@@ -11,8 +11,9 @@ input/
 docs/
 README.md
 CLAUDE.md
-openapi.json
+/openapi.json
 .git/
 .gitignore
 .DS_Store
 .claude/
+client/

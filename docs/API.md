@@ -1,7 +1,8 @@
 # API
 
 Base path: `/api/v1`. There is no authentication. OpenAPI is served at `/docs`, `/redoc` and
-`/openapi.json`.
+`/openapi.json`, and the committed copy is [openapi.json](openapi.json). For the Python client and
+how to add Qalam to another project, see [INTEGRATION.md](INTEGRATION.md).
 
 Every error uses one envelope:
 

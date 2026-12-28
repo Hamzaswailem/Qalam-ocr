@@ -1,0 +1,1126 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Qalam OCR",
+    "description": "End-to-end OCR service. Upload a PDF and a vision-language model transcribes each page to Markdown (tuned for Arabic books). No authentication: run it on a private network.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Liveness probe",
+        "description": "Simple liveness check used to confirm the service is up.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents": {
+      "post": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Upload a PDF for OCR",
+        "description": "Accept a single PDF via multipart/form-data, store it locally, create a `queued` document record, and immediately schedule OCR on the background worker. Returns right away: poll the status endpoint to track progress. Non-PDF uploads are rejected. The optional `model` field picks the vision model for this document (for the provider the server runs); omit it for the server default.",
+        "operationId": "upload_document_api_v1_documents_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_document_api_v1_documents_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The upload is not a PDF or exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "List uploaded documents",
+        "description": "Return a page of uploaded documents, newest first. Supports pagination (`limit`/`offset`) and an optional `status` filter.",
+        "operationId": "list_documents_api_v1_documents_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "description": "Max rows to return.",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "Max rows to return."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Rows to skip (for paging).",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Rows to skip (for paging)."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DocumentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only return documents in this status.",
+              "title": "Status"
+            },
+            "description": "Only return documents in this status."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}": {
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Get document status",
+        "description": "Report a document's OCR job state. `queued`/`processing` responses carry `progress`; `completed` adds download `links`; `failed` carries the `error` message.",
+        "operationId": "get_document_status_api_v1_documents__document_id__get",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatusResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document exists with the given id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Delete a document",
+        "description": "Delete a single document by id, removing its DB record and both stored files (source PDF and generated Markdown). An in-flight OCR run for it is cancelled.",
+        "operationId": "delete_document_api_v1_documents__document_id__delete",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentDeleteResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document exists with the given id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}/pdf": {
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Download the source PDF",
+        "description": "Stream back the originally uploaded PDF for this document.",
+        "operationId": "download_pdf_api_v1_documents__document_id__pdf_get",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The source PDF, streamed.",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "404": {
+            "description": "No document exists with the given id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}/markdown": {
+      "get": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Download the generated Markdown",
+        "description": "Stream back the transcribed Markdown. Returns 409 if OCR has not completed yet (the document is still queued/processing or failed).",
+        "operationId": "download_markdown_api_v1_documents__document_id__markdown_get",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The generated Markdown, streamed.",
+            "content": {
+              "text/markdown": {}
+            }
+          },
+          "404": {
+            "description": "No document exists with the given id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The requested output is not available yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Edit the generated Markdown",
+        "description": "Replace a document's transcribed Markdown with edited content. The stored `.md` file is overwritten in place. Only documents whose OCR has completed can be edited; otherwise 409 is returned. Responds with the persisted (normalized) Markdown and the download links.",
+        "operationId": "edit_markdown_api_v1_documents__document_id__markdown_put",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkdownUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkdownUpdateResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document exists with the given id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The requested output is not available yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Body_upload_document_api_v1_documents_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "The source PDF to transcribe."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Optional vision model slug/tag for this upload."
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_document_api_v1_documents_post"
+      },
+      "DocumentDeleteResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Identifier of the document that was deleted."
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "description": "Always `true`: the document was removed."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "Human-readable outcome message."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "deleted",
+          "message"
+        ],
+        "title": "DocumentDeleteResponse",
+        "description": "Result of deleting a single document.",
+        "example": {
+          "deleted": true,
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "message": "Document deleted."
+        }
+      },
+      "DocumentLinks": {
+        "properties": {
+          "pdf": {
+            "type": "string",
+            "title": "Pdf",
+            "description": "Relative URL to download the source PDF."
+          },
+          "markdown": {
+            "type": "string",
+            "title": "Markdown",
+            "description": "Relative URL to download the generated Markdown."
+          }
+        },
+        "type": "object",
+        "required": [
+          "pdf",
+          "markdown"
+        ],
+        "title": "DocumentLinks",
+        "description": "Download links for a completed document."
+      },
+      "DocumentListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Public UUIDv4 identifier."
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename",
+            "description": "Original uploaded filename."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus",
+            "description": "Current lifecycle status."
+          },
+          "progress": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "description": "Completion percentage (0-100)."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size",
+            "description": "Stored PDF size in bytes."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "Upload date/time (UTC)."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At",
+            "description": "Last update timestamp (UTC)."
+          },
+          "processing_time": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing Time",
+            "description": "Seconds spent transcribing; `null` until completion."
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost",
+            "description": "Inference cost in USD for a cloud run; `null` for a local run or before completion."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "Vision backend used."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Model used for the transcription."
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count",
+            "description": "Total pages; `null` until OCR completes."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Failure message, if `failed`."
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentLinks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Download links, present only when `completed`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "status",
+          "progress",
+          "size",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "DocumentListItem",
+        "description": "A single row in the document list."
+      },
+      "DocumentListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentListItem"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "Documents, newest first."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total",
+            "description": "Total documents matching the query."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Limit",
+            "description": "Page size used for this response."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "description": "Number of documents skipped."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "DocumentListResponse",
+        "description": "A page of documents plus pagination metadata."
+      },
+      "DocumentStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "processing",
+          "completed",
+          "failed"
+        ],
+        "title": "DocumentStatus",
+        "description": "Lifecycle states of a document as it moves through the OCR pipeline."
+      },
+      "DocumentStatusResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Public UUIDv4 identifier of the document."
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename",
+            "description": "Original uploaded filename."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus",
+            "description": "Current lifecycle status."
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress",
+            "description": "Completion percentage (0-100)."
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentLinks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present only when status is `completed`."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Present only when status is `failed`."
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count",
+            "description": "Total pages in the source PDF; `null` until OCR completes."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "Vision backend (`openrouter` or `ollama`), set at upload."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Model this document is (or was) transcribed with."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "DocumentStatusResponse",
+        "description": "Status of a document's OCR job.\n\nBuild these via :meth:`from_document` rather than by hand so the state ->\nfields mapping stays in one place.",
+        "example": {
+          "filename": "mybook.pdf",
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "links": {
+            "markdown": "/api/v1/documents/3fa85f64-5717-4562-b3fc-2c963f66afa6/markdown",
+            "pdf": "/api/v1/documents/3fa85f64-5717-4562-b3fc-2c963f66afa6/pdf"
+          },
+          "model": "qwen/qwen3-vl-235b-a22b-instruct",
+          "page_count": 240,
+          "progress": 100,
+          "provider": "openrouter",
+          "status": "completed"
+        }
+      },
+      "ErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "Stable, machine-readable error code (SCREAMING_SNAKE_CASE).",
+            "examples": [
+              "DOCUMENT_NOT_FOUND"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "Human-readable explanation of what went wrong.",
+            "examples": [
+              "Document does not exist."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorDetail",
+        "description": "The machine-readable `code` + human-readable `message` pair."
+      },
+      "ErrorResponse": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse",
+        "description": "Top-level error envelope wrapping an :class:`ErrorDetail`.",
+        "example": {
+          "detail": {
+            "code": "DOCUMENT_NOT_FOUND",
+            "message": "Document does not exist."
+          }
+        }
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MarkdownUpdateRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content",
+            "description": "The full, edited Markdown that will replace the stored file.",
+            "examples": [
+              "# العنوان\n\nنص محرَّر بعد التدقيق."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "MarkdownUpdateRequest",
+        "description": "Body for replacing a document's Markdown with user-edited content.",
+        "example": {
+          "content": "# العنوان\n\nنص محرَّر بعد التدقيق."
+        }
+      },
+      "MarkdownUpdateResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Public UUIDv4 identifier of the document."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus",
+            "description": "Current lifecycle status."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "Human-readable outcome message."
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "The Markdown that was persisted (normalized)."
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentLinks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Download links for the document."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "message",
+          "content"
+        ],
+        "title": "MarkdownUpdateResponse",
+        "description": "Result of a successful Markdown edit — echoes back what was stored.",
+        "example": {
+          "content": "# العنوان\n\nنص محرَّر بعد التدقيق.",
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "links": {
+            "markdown": "/api/v1/documents/3fa85f64-5717-4562-b3fc-2c963f66afa6/markdown",
+            "pdf": "/api/v1/documents/3fa85f64-5717-4562-b3fc-2c963f66afa6/pdf"
+          },
+          "message": "Markdown updated.",
+          "status": "completed"
+        }
+      },
+      "UploadMetadata": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename",
+            "description": "Original filename as uploaded."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size",
+            "description": "Size of the stored PDF in bytes."
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At",
+            "description": "UTC timestamp of upload."
+          }
+        },
+        "type": "object",
+        "required": [
+          "filename",
+          "size",
+          "uploaded_at"
+        ],
+        "title": "UploadMetadata",
+        "description": "Metadata echoed back to the client right after upload."
+      },
+      "UploadResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "Public UUIDv4 identifier of the document."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus",
+            "description": "Initial status: always `queued` on upload."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/UploadMetadata"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "Vision backend this document will be transcribed with (`openrouter` / `ollama`)."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Model this document will be transcribed with: the requested one or the server default."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "metadata"
+        ],
+        "title": "UploadResponse",
+        "description": "Response body for a successful upload.",
+        "example": {
+          "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          "metadata": {
+            "filename": "mybook.pdf",
+            "size": 1048576,
+            "uploaded_at": "2026-07-04T17:50:00Z"
+          },
+          "model": "qwen/qwen3-vl-235b-a22b-instruct",
+          "provider": "openrouter",
+          "status": "queued"
+        }
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Documents",
+      "description": "Upload PDFs, track OCR, and download or edit the Markdown."
+    },
+    {
+      "name": "system",
+      "description": "Service health endpoints."
+    }
+  ]
+}

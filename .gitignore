@@ -13,7 +13,7 @@ __pycache__/
 storage/
 output/
 input/
-openapi.json
+/openapi.json
 
 # OS / editor
 .DS_Store

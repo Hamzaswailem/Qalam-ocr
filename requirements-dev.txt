@@ -7,3 +7,5 @@
 pytest==9.1.1            # test runner
 pytest-asyncio==1.4.0    # async test + fixture support (asyncio_mode = auto)
 httpx==0.28.1            # used by Starlette's TestClient for API tests
+
+-e ./client           # the Python client, for tests/test_client_contract.py

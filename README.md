@@ -55,6 +55,33 @@ curl -X DELETE http://127.0.0.1:8000/api/v1/documents/<id>
 
 Every route is listed in [docs/API.md](docs/API.md).
 
+## Use it from another project
+
+Run Qalam as a service next to your app, then call it from your code:
+
+```yaml
+# your docker-compose.yml
+qalam:
+  build: https://github.com/Hamzaswailem/Qalam-ocr.git#v0.1.0
+  environment: { OPENROUTER_API_KEY: "${OPENROUTER_API_KEY}" }
+  volumes: ["./qalam-storage:/app/storage"]
+```
+
+```bash
+pip install "qalam-client @ git+https://github.com/Hamzaswailem/Qalam-ocr.git@v0.1.0#subdirectory=client"
+```
+
+```python
+from qalam_client import QalamClient
+
+with QalamClient("http://qalam:8000") as qalam:
+    markdown = qalam.transcribe("book.pdf")
+```
+
+Other languages can use the REST API or generate a client from [docs/openapi.json](docs/openapi.json).
+The full guide is in [docs/INTEGRATION.md](docs/INTEGRATION.md), and every client method is in
+[client/README.md](client/README.md).
+
 ## Command line
 
 ```bash

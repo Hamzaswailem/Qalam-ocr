@@ -1,23 +1,37 @@
 """Local Ollama vision provider.
 
-Talks to a local Ollama instance's ``/api/generate`` endpoint — the original,
-fully offline backend. Kept as a first-class provider so the pipeline can run
-without any cloud dependency via ``VISION_PROVIDER=ollama``.
+Talks to an Ollama server's native ``/api/generate`` endpoint — the original,
+fully offline backend. Selected with ``QALAM_LOCAL=on`` (``QALAM_LOCAL_SERVER=ollama``,
+the default) or, in older setups, ``VISION_PROVIDER=ollama``. The server may be on
+this machine or on another machine of the network.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import requests
+from urllib3.exceptions import LocationValueError
+
 from qalam.core.config import Settings
+from qalam.core.exceptions import VisionConfigError
 from qalam.core.logging import get_logger
 from qalam.services.metrics import OcrRunMetrics
 from qalam.services.vision.base import VisionProvider, build_pooled_session
+from qalam.services.vision.local_errors import probe_failed
 from qalam.services.vision.retry import RetryPolicy, send_with_retries
+from qalam.services.vision.target import (
+    DEFAULT_OLLAMA_ENDPOINT,
+    VisionTarget,
+    resolve_vision_target,
+    url_example,
+)
 
 if TYPE_CHECKING:
     from qalam.core.rate_limiter import RateLimiter
 
 logger = get_logger(__name__)
+
+_PROBE_TIMEOUT = 5  # seconds for the readiness probe
 
 # Decoding options sent to Ollama. `temperature: 0` (greedy) is required for
 # deterministic OCR, but greedy decoding lets Qwen2.5-VL fall into a degenerate
@@ -39,14 +53,56 @@ class OllamaProvider(VisionProvider):
 
     name = "ollama"
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, target: VisionTarget | None = None) -> None:
         self._settings = settings
+        self._target = target or self._target_from(settings)
         self._session = build_pooled_session(settings.max_concurrent_requests)
         self._policy = RetryPolicy(
             max_attempts=settings.retry_max_attempts,
             base_delay=settings.retry_base_delay,
             max_delay=settings.retry_max_delay,
         )
+
+    @staticmethod
+    def _target_from(settings: Settings) -> VisionTarget:
+        """The Ollama target for `settings`.
+
+        Used when the provider is built directly (not through the factory): an
+        Ollama target is resolved as usual; otherwise today's endpoint and model
+        (``QALAM_OLLAMA_URL`` / ``QALAM_OLLAMA_MODEL``) are used.
+        """
+        try:
+            target = resolve_vision_target(settings)
+            if target.provider == "ollama":
+                return target
+        except VisionConfigError:
+            pass
+        endpoint = settings.ollama_url
+        root = endpoint.rstrip("/").removesuffix("/api/generate")
+        return VisionTarget(
+            mode="local", provider="ollama", decided_by="VISION_PROVIDER",
+            root_url=root, endpoint=endpoint, model=settings.ocr_model, model_auto=False,
+            url_source="default" if endpoint == DEFAULT_OLLAMA_ENDPOINT else "QALAM_OLLAMA_URL",
+            url_var="QALAM_OLLAMA_URL", is_cloud=False,
+        )
+
+    def check_ready(self, requested_model: str | None = None) -> str | None:
+        """Probe ``GET {root}/api/version``; any HTTP answer means the server is up.
+
+        Raises:
+            LocalServerUnavailableError: The server cannot be reached (E5).
+        """
+        target = self._target
+        try:
+            self._session.get(f"{target.root_url}/api/version", timeout=_PROBE_TIMEOUT)
+        except (requests.RequestException, LocationValueError) as exc:
+            url_var = target.url_var or "QALAM_LOCAL_URL"
+            raise probe_failed(
+                "Ollama", target.root_url, exc,
+                url_var=url_var, example=url_example("ollama", url_var),
+                start_hint="run `ollama serve`, or start the Ollama app",
+            ) from exc
+        return requested_model or target.model
 
     def transcribe(
         self,
@@ -63,7 +119,8 @@ class OllamaProvider(VisionProvider):
         provider interface — the OCR service always passes ``None`` here and
         local inference is never throttled.
         """
-        model = model or self._settings.ocr_model
+        model = model or self._target.model or self._settings.ocr_model
+        endpoint = self._target.endpoint
         payload = {
             "model": model,
             "prompt": prompt,
@@ -73,16 +130,16 @@ class OllamaProvider(VisionProvider):
         }
         logger.debug(
             "ollama request: model=%s, image=%d b64 chars, url=%s",
-            model, len(image_b64), self._settings.ollama_url,
+            model, len(image_b64), endpoint,
         )
         response = send_with_retries(
             lambda: self._session.post(
-                self._settings.ollama_url,
+                endpoint,
                 json=payload,
                 timeout=self._settings.ocr_timeout,
             ),
             policy=self._policy,
-            label=f"ollama ({model})",
+            label=f"ollama {endpoint} ({model})",
             metrics=metrics,
             rate_limiter=rate_limiter,
         )

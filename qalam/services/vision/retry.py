@@ -24,6 +24,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 import requests
+from urllib3.exceptions import LocationValueError
 
 from qalam.core.exceptions import OcrError
 from qalam.core.logging import get_logger
@@ -134,6 +135,11 @@ def send_with_retries(
             last_reason = f"request timed out: {exc}"
         except requests.ConnectionError as exc:
             last_reason = f"connection failed: {exc}"
+        except LocationValueError as exc:
+            # An unparsable host (urllib3 raises a ValueError): retrying cannot help.
+            if metrics:
+                metrics.attempt_failed()
+            raise OcrError(f"{label}: invalid server address: {exc}") from exc
         else:
             if 200 <= response.status_code < 300:
                 if metrics:

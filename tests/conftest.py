@@ -25,6 +25,10 @@ os.environ["QALAM_DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP / 'storage' / 'te
 os.environ["QALAM_LOG_LEVEL"] = "WARNING"
 os.environ["QALAM_CORS_ORIGINS"] = '["https://dashboard.example.test"]'
 
+# A shell that exports the local/API switch must not change test behaviour.
+for _name in ("QALAM_LOCAL", "QALAM_LOCAL_SERVER", "QALAM_LOCAL_URL", "QALAM_LOCAL_MODEL"):
+    os.environ.pop(_name, None)
+
 # Nothing may leak in from a developer's or the server's .env either (e.g. an
 # OPENROUTER_MODEL override would break test_vision's default-model assertion): tests read only the
 # environment set above and each test's explicit Settings(...) arguments. Importing the config

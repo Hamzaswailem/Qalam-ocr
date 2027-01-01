@@ -3,14 +3,18 @@
 Wires together configuration, logging, the local SQLite database, the background
 OCR worker, the consistent error envelope, and the document API router. Storage
 and database are always local; page transcription goes to the configured vision
-provider — OpenRouter (cloud) by default, or a local Ollama instance with
-``VISION_PROVIDER=ollama`` (fully offline).
+provider — OpenRouter (cloud) by default, or a local Ollama / LM Studio / Hugging Face (TGI or vLLM) server
+with ``QALAM_LOCAL=on`` (or, in older setups, ``VISION_PROVIDER=ollama``). The app
+starts even when the chosen backend is not ready; the startup log then says which
+``.env`` variable to fix.
 
 Run with:
     ./.venv/bin/python -m uvicorn qalam.main:app --reload
 """
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -23,12 +27,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from qalam.api import documents
 from qalam.core.config import get_settings
-from qalam.core.exceptions import AppError
+from qalam.core.exceptions import AppError, VisionUnavailableError
 from qalam.core.logging import configure_logging, get_logger
 from qalam.database.session import dispose_db, init_db
 from qalam.repositories.storage_repository import StorageRepository
 from qalam.services.markdown_service import MarkdownService
 from qalam.services.ocr_service import OcrService
+from qalam.services.vision.target import resolve_vision_target
 from qalam.workers.ocr_worker import OcrWorker
 
 settings = get_settings()
@@ -50,6 +55,52 @@ def _error_body(code: str, message: str) -> dict[str, dict[str, Any]]:
 _STATUS_CODES = {400: "BAD_REQUEST", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
 
 
+def _effective_provider() -> str | None:
+    """The provider the settings select (``None`` when they are invalid). Never raises."""
+    try:
+        return resolve_vision_target(settings).provider
+    except VisionUnavailableError:
+        return None
+
+
+async def _check_vision_backend(ocr: Any) -> None:
+    """Log which vision backend is in use and whether it is ready. Never raises.
+
+    The app starts either way (so ``/health`` works); when the backend is not ready
+    an ERROR line names the ``.env`` variable to fix. Setups that do not write
+    ``QALAM_LOCAL`` still accept uploads, so the line says documents will fail.
+    """
+    ensure_ready = getattr(ocr, "ensure_ready", None)
+    if ensure_ready is None:  # duck-typed stand-ins (tests)
+        return
+    legacy = not getattr(ocr, "preflight_on_upload", False)
+    try:
+        target = await asyncio.to_thread(ensure_ready)
+    except VisionUnavailableError as exc:
+        try:
+            resolved = ocr.resolve_target()
+        except VisionUnavailableError:
+            resolved = None
+        if resolved is not None:
+            if resolved.mode == "local":
+                resolved = dataclasses.replace(resolved, model=None)
+            logger.info("Vision backend: %s", resolved.describe(settings))
+            for note in resolved.notes:
+                logger.warning(note)
+        suffix = " (uploads are still accepted; documents will fail)" if legacy else ""
+        logger.error(
+            "Vision backend not ready [%s]: fix %s in .env: %s%s",
+            exc.code, exc.env_var, exc.message, suffix,
+        )
+        return
+    except Exception:  # noqa: BLE001 - startup must never fail because of this check
+        logger.exception("Vision backend check failed unexpectedly")
+        return
+    logger.info("Vision backend: %s", target.describe(settings))
+    for note in target.notes:
+        logger.warning(note)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup/shutdown lifecycle.
@@ -63,7 +114,7 @@ async def lifespan(app: FastAPI):
     logger.debug(
         "Boot config: log_level=%s, vision_provider=%s, api_prefix=%s, "
         "max_upload_bytes=%d, max_concurrent_requests=%d",
-        settings.log_level, settings.vision_provider, settings.api_prefix,
+        settings.log_level, _effective_provider(), settings.api_prefix,
         settings.max_upload_bytes, settings.max_concurrent_requests,
     )
 
@@ -79,6 +130,7 @@ async def lifespan(app: FastAPI):
         markdown_service=MarkdownService(storage),
     )
     app.state.ocr_worker = worker
+    await _check_vision_backend(worker.ocr_service)
     logger.debug("Worker object graph assembled; starting worker")
     await worker.start()
 

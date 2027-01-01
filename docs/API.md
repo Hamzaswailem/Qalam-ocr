@@ -13,7 +13,7 @@ Every error uses one envelope:
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Liveness: `{"status": "ok"}` |
-| POST | `/api/v1/documents` | Upload a PDF (multipart `file`, optional `model`). Returns 201 with `id`, `status: queued`, `provider`, `model` |
+| POST | `/api/v1/documents` | Upload a PDF (multipart `file`, optional `model`). Returns 201 with `id`, `status: queued`, `provider` (`openrouter`, `ollama`, `lmstudio` or `huggingface`), `model`. Returns 503 when `QALAM_LOCAL` is set and the vision backend is not ready (see below) |
 | GET | `/api/v1/documents` | Paginated list, newest first. Query: `limit` (1–200, default 50), `offset`, `status` |
 | GET | `/api/v1/documents/{id}` | Status. `queued`/`processing` → `progress`; `completed` → `links`; `failed` → `error` |
 | GET | `/api/v1/documents/{id}/pdf` | Stream the original PDF |
@@ -30,8 +30,15 @@ Every error uses one envelope:
 | `DOCUMENT_NOT_FOUND` | 404 | Unknown id, or the source file is gone |
 | `RESULT_NOT_READY` | 409 | Markdown requested or edited before OCR completed |
 | `VALIDATION_ERROR` | 422 | Bad query/body parameters |
+| `VISION_NOT_CONFIGURED` | 503 | Upload refused: a setting is missing or invalid (for example no `OPENROUTER_API_KEY` in API mode). Only when `QALAM_LOCAL` is set |
+| `LOCAL_SERVER_UNAVAILABLE` | 503 | Upload refused: the local server is unreachable, needs a token or API key, is LM Studio older than 0.4.0, or is a TGI without `/v1/models`. Only when `QALAM_LOCAL` is set |
+| `LOCAL_MODEL_UNAVAILABLE` | 503 | Upload refused: LM Studio has no vision model loaded, or several; or a Hugging Face server serves no model, or several. Only when `QALAM_LOCAL` is set |
 | `STORAGE_ERROR` | 500 | A file could not be written |
 | `INTERNAL_ERROR` | 500 | Anything unexpected |
+
+The message of each 503 names the `.env` line to fix. Nothing is stored when an upload is refused.
+Without `QALAM_LOCAL` in the server's configuration the upload is accepted and the same message
+appears in the `error` field of the `failed` document.
 
 ## Markdown format
 

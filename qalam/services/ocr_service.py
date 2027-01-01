@@ -5,7 +5,8 @@ Whole-page VLM transcription (the technique Mistral OCR uses):
     PDF page --(PyMuPDF)--> PNG --(base64)--> VisionProvider --> Markdown
 
 Inference is abstracted behind :class:`~qalam.services.vision.base.VisionProvider`
-(OpenRouter by default, local Ollama via ``VISION_PROVIDER=ollama``), so this
+(OpenRouter by default; a local Ollama, LM Studio or Hugging Face (TGI or vLLM) server with ``QALAM_LOCAL=on``,
+or, in older setups, ``VISION_PROVIDER=ollama``), so this
 pipeline knows nothing about HTTP APIs, credentials, or retries — those live in
 :mod:`qalam.services.vision`.
 
@@ -26,6 +27,7 @@ nothing about the database.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import io
 import math
 import threading
@@ -38,7 +40,8 @@ import fitz  # PyMuPDF
 from PIL import Image, ImageStat
 
 from qalam.core.config import Settings, get_settings
-from qalam.core.exceptions import OcrCancelledError, OcrError
+from qalam.core.config import is_set
+from qalam.core.exceptions import OcrCancelledError, OcrError, VisionUnavailableError
 from qalam.core.logging import get_logger
 from qalam.core.rate_limiter import RateLimiter, get_rate_limiter
 from qalam.services.metrics import OcrRunMetrics, format_duration
@@ -49,7 +52,12 @@ from qalam.services.sources import (
     load_plain_text,
     plain_text_to_markdown,
 )
-from qalam.services.vision import VisionProvider, create_vision_provider
+from qalam.services.vision import (
+    VisionProvider,
+    VisionTarget,
+    create_vision_provider,
+    resolve_vision_target,
+)
 
 logger = get_logger(__name__)
 
@@ -144,43 +152,147 @@ class OcrService:
 
     Constructed with a :class:`Settings` instance (dependency-injected) so it
     carries no global state. The provider can be injected directly (tests) or
-    is created lazily from ``settings.vision_provider`` on first use — lazy so
-    that a misconfigured provider (e.g. missing API key) fails the OCR job with
-    a clear message instead of crashing app startup.
+    is created lazily from the resolved :class:`VisionTarget` (``QALAM_LOCAL``,
+    else ``VISION_PROVIDER``) on first use — lazy so that a misconfigured
+    provider (e.g. missing API key) fails the OCR job with a clear message
+    instead of crashing app startup.
+
+    :meth:`ensure_ready` is the preflight: it checks the chosen backend can work
+    (and, for LM Studio and Hugging Face, finds the loaded model) before any page is sent.
     """
 
     def __init__(
         self,
         settings: Settings | None = None,
         provider: VisionProvider | None = None,
+        *,
+        decided_by_override: str | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         self._provider_instance = provider
         self._provider_lock = threading.Lock()
+        self._decided_by_override = decided_by_override
+        self._ready: VisionTarget | None = None  # last successful preflight (no model override)
+        self._ready_lock = threading.Lock()
+
+    def resolve_target(self) -> VisionTarget:
+        """The backend the settings select (pure: no network).
+
+        Raises:
+            VisionConfigError: A switch, server name or URL setting is invalid.
+        """
+        return resolve_vision_target(
+            self._settings, decided_by_override=self._decided_by_override
+        )
 
     @property
     def _provider(self) -> VisionProvider:
         """The active vision provider, created on first use."""
         with self._provider_lock:
             if self._provider_instance is None:
-                self._provider_instance = create_vision_provider(self._settings)
+                self._provider_instance = create_vision_provider(
+                    self._settings, self.resolve_target()
+                )
             return self._provider_instance
 
-    @property
-    def provider_name(self) -> str:
-        """The configured vision backend name (``openrouter`` / ``ollama``).
+    def ensure_ready(self, requested_model: str | None = None) -> VisionTarget:
+        """Check the chosen backend can run now and return the target with its model.
 
-        Derived from settings so callers can record it without forcing the
-        provider (and its credential checks) to be constructed.
+        Always runs the provider's readiness check (for a local server: one cheap
+        request), so every upload sees a model swap or a stopped server. Failures
+        are never cached. The result is remembered (for the page pipeline and the
+        ``provider_name``/``model_name`` accessors) only when no `requested_model`
+        was given.
+
+        Raises:
+            VisionUnavailableError: Not configured (E1-E4), server unreachable (E5,
+                E6, E9) or no usable model (E7, E8, E10). Nothing falls back to
+                the other mode.
         """
-        return self._settings.vision_provider
+        target = self.resolve_target()
+        provider = self._provider  # builds the provider; the API key is checked here
+        check = getattr(provider, "check_ready", None)  # duck-typed test providers lack it
+        model = check(requested_model) if check is not None else requested_model
+        model = model or target.model
+        ready = dataclasses.replace(
+            target,
+            model=model,
+            model_auto=target.model_auto and not requested_model,
+        )
+        if not requested_model:
+            with self._ready_lock:
+                self._ready = ready
+        return ready
 
     @property
-    def model_name(self) -> str:
-        """The concrete model slug/tag the active provider will use."""
-        if self._settings.vision_provider == "openrouter":
-            return self._settings.openrouter_model
-        return self._settings.ocr_model
+    def preflight_on_upload(self) -> bool:
+        """Whether uploads are checked up front (only when ``QALAM_LOCAL`` is written).
+
+        Setups that do not use the switch keep today's behaviour: the upload is
+        accepted and the document fails later with the reason. Never raises.
+        """
+        return is_set(self._settings.local)
+
+    @property
+    def provider_name(self) -> str | None:
+        """The effective backend name (``openrouter``/``ollama``/``lmstudio``/``huggingface``).
+
+        ``None`` when the settings are invalid. Never raises, no network.
+        """
+        try:
+            return self.resolve_target().provider
+        except VisionUnavailableError:
+            return "ollama" if self._legacy_ollama() else None
+
+    def _legacy_ollama(self) -> bool:
+        """``VISION_PROVIDER=ollama`` alone selects Ollama, even if its URL is malformed (BR-5)."""
+        s = self._settings
+        return (
+            self._decided_by_override is None
+            and not is_set(s.local)
+            and s.vision_provider == "ollama"
+        )
+
+    @property
+    def model_name(self) -> str | None:
+        """The model the active provider will use.
+
+        For LM Studio or Hugging Face without ``QALAM_LOCAL_MODEL`` this is the model found by the
+        last preflight, or ``None`` before any. Never raises, no network.
+        """
+        try:
+            target = self.resolve_target()
+        except VisionUnavailableError:
+            if self._legacy_ollama():
+                local_model = self._settings.local_model
+                if is_set(local_model):
+                    return local_model.strip()  # type: ignore[union-attr]
+                return self._settings.ocr_model
+            return None
+        with self._ready_lock:
+            ready = self._ready
+        if ready is not None and ready.provider == target.provider:
+            return ready.model
+        return target.model
+
+    def _preflight_unless_overridden(self, model: str | None) -> dict[str, str]:
+        """Run :meth:`ensure_ready` once before pages are sent, unless already done.
+
+        Skipped when a model override is given (the upload already ran it) or a
+        result is cached. Returns the ``model`` kwarg to send with every page of
+        this run: the auto-detected model (LM Studio, Hugging Face) pinned once here, so a
+        concurrent upload's re-detection cannot change it mid-run; empty for
+        every other case, which keeps today's call shape.
+        """
+        if model is not None:
+            return {}
+        with self._ready_lock:
+            ready = self._ready
+        if ready is None:
+            ready = self.ensure_ready()
+        if ready.model_auto and ready.model:
+            return {"model": ready.model}
+        return {}
 
     def _rate_limiter_for(self, provider: VisionProvider) -> RateLimiter | None:
         """The rate limiter to apply to `provider`, or ``None`` for no throttling.
@@ -260,6 +372,7 @@ class OcrService:
 
             concurrency = self._settings.max_concurrent_requests
             logger.debug("Resolving vision provider for %s", pdf_path.name)
+            pinned = self._preflight_unless_overridden(model)  # fails before any page is sent
             provider = self._provider  # resolve once, before spawning workers
             rate_limiter = self._rate_limiter_for(provider)  # None unless cloud+enabled
             logger.info(
@@ -270,7 +383,7 @@ class OcrService:
             )
 
             # Only pass `model` when overriding, so providers without it keep working.
-            model_override = {"model": model} if model is not None else {}
+            model_override = {"model": model} if model is not None else pinned
 
             results: dict[int, str] = {}
             failures: dict[int, str] = {}
@@ -467,6 +580,7 @@ class OcrService:
         run = metrics or OcrRunMetrics()
         run.begin_run(1)
         logger.debug("transcribe_image: %s", image_path.name)
+        pinned = self._preflight_unless_overridden(None)
         provider = self._provider
         rate_limiter = self._rate_limiter_for(provider)
         # Encode before acquiring: the (local, CPU-bound) image prep overlaps
@@ -476,7 +590,7 @@ class OcrService:
         started = time.monotonic()
         try:
             markdown = provider.transcribe(
-                PROMPT, image_b64, metrics=run, rate_limiter=rate_limiter
+                PROMPT, image_b64, metrics=run, rate_limiter=rate_limiter, **pinned
             )
         except OcrError:
             run.page_failed(time.monotonic() - started)

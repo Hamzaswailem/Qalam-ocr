@@ -31,10 +31,20 @@ class VisionProvider(ABC):
     name: str = "abstract"
 
     #: Whether this backend reaches a remote cloud API (and therefore must be
-    #: rate-limited by the OCR service). Local backends (Ollama, LM Studio, …)
+    #: rate-limited by the OCR service). Local backends (Ollama, LM Studio, Hugging Face, …)
     #: leave this ``False`` and are never throttled. New cloud providers only
     #: have to set ``is_cloud = True`` — no rate-limiting code of their own.
     is_cloud: bool = False
+
+    def check_ready(self, requested_model: str | None = None) -> str | None:
+        """Check the backend can serve requests; return the model it will use.
+
+        Called once before work starts (upload, CLI, first page). The default does
+        nothing and returns ``requested_model``. Local providers override it with
+        a cheap reachability probe. Raises a
+        :class:`~qalam.core.exceptions.VisionUnavailableError` when not ready.
+        """
+        return requested_model
 
     @abstractmethod
     def transcribe(

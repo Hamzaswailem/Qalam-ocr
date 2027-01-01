@@ -143,6 +143,13 @@ class OcrWorker:
 
     # --- Per-document work ------------------------------------------------
 
+    def _model_is_auto(self) -> bool:
+        """``True`` when the active target detects its model at run time (LM Studio, Hugging Face)."""
+        try:
+            return bool(self._ocr.resolve_target().model_auto)
+        except Exception:  # noqa: BLE001 - invalid settings or a duck-typed service
+            return False
+
     def _model_for(
         self, document_id: uuid.UUID, recorded_provider: str | None, recorded_model: str | None
     ) -> tuple[str | None, str | None, dict[str, str]]:
@@ -164,7 +171,13 @@ class OcrWorker:
                 document_id, recorded_provider, current_provider,
             )
             return current_provider, default_model, {}
-        override = {"model": recorded_model} if recorded_model != default_model else {}
+        # An auto-detecting target (LM Studio, Hugging Face) may re-detect a different model between this
+        # read and the run, so the recorded model is always passed explicitly for it.
+        override = (
+            {"model": recorded_model}
+            if recorded_model != default_model or self._model_is_auto()
+            else {}
+        )
         return current_provider, recorded_model, override
 
     async def _process(self, document_id: uuid.UUID) -> None:

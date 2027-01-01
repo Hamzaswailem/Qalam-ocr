@@ -376,3 +376,265 @@ def test_list_exposes_completion_metadata(client, pdf_bytes):
     # reported total, not recalculated).
     assert isinstance(row["page_count"], int)
     assert row["page_count"] >= 0
+
+
+# --- local-api-switch: upload preflight, startup log ---------------------------
+
+import asyncio  # noqa: E402
+import contextlib  # noqa: E402
+import logging  # noqa: E402
+
+import pytest  # noqa: E402
+
+from qalam.core.config import Settings  # noqa: E402
+from qalam.services.ocr_service import OcrService  # noqa: E402
+from tests.conftest import _clear_documents_table  # noqa: E402
+from tests.test_vision_mode import FakeNet  # noqa: E402
+
+_VL = {"type": "llm", "key": "qwen-vl", "loaded_instances": [{}], "capabilities": {"vision": True}}
+_EMBED = {"type": "embedding", "key": "embed-x", "loaded_instances": [{}]}
+
+
+@contextlib.contextmanager
+def _real_service_client(monkeypatch, tmp_path, **ocr_settings):
+    """The real app with a real `OcrService` built from `ocr_settings` (HTTP faked by caller)."""
+    import qalam.main as main
+    from fastapi.testclient import TestClient
+
+    from qalam.core.config import get_settings
+
+    ocr_settings.setdefault("storage_dir", tmp_path)
+    ocr_settings.setdefault("retry_base_delay", 0.0)
+    service = OcrService(Settings(**ocr_settings))
+    monkeypatch.setattr(main, "OcrService", lambda *a, **k: service)
+    app_settings = get_settings()
+    for field_name in type(app_settings).model_fields:
+        monkeypatch.setattr(app_settings, field_name, getattr(app_settings, field_name))
+    with TestClient(main.app) as test_client:
+        _clear_documents_table()
+        yield test_client, service
+
+
+def _stored_pdfs() -> list:
+    from qalam.core.config import get_settings
+
+    return list(get_settings().pdf_dir.glob("*"))
+
+
+def test_upload_503_when_switch_off_and_no_key(monkeypatch, tmp_path, pdf_bytes):
+    """Scenario 4: QALAM_LOCAL=off and no API key -> 503 with the envelope, nothing stored."""
+    net = FakeNet(monkeypatch)
+    with _real_service_client(monkeypatch, tmp_path, local="off", openrouter_api_key="") as (c, _):
+        before = len(_stored_pdfs())
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 503
+        detail = r.json()["detail"]
+        assert detail["code"] == "VISION_NOT_CONFIGURED"
+        assert "OPENROUTER_API_KEY" in detail["message"]
+        assert "QALAM_LOCAL=on" in detail["message"]
+        assert len(_stored_pdfs()) == before
+        assert c.get(_DOCS).json()["total"] == 0
+    assert net.urls == []
+
+
+def test_legacy_upload_missing_key_201_then_failed(monkeypatch, tmp_path, pdf_bytes):
+    """BR-6a: without QALAM_LOCAL the upload is accepted; the document fails later."""
+    FakeNet(monkeypatch)
+    with _real_service_client(
+        monkeypatch, tmp_path, vision_provider="openrouter", openrouter_api_key=""
+    ) as (c, _):
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 201
+        body = _wait_for(c, r.json()["id"], "failed")
+        assert "OPENROUTER_API_KEY is not set" in body["error"]
+
+
+def test_legacy_upload_makes_no_probe(monkeypatch, tmp_path, pdf_bytes):
+    net = FakeNet(monkeypatch)
+    with _real_service_client(monkeypatch, tmp_path, vision_provider="ollama") as (c, _):
+        probes_after_startup = len(net.urls)
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 201
+        uploaded_probes = [u for _, u in net.urls[probes_after_startup:] if u.endswith("/api/version")]
+        assert uploaded_probes == []
+
+
+def test_switch_set_local_upload_probes_once_per_upload(monkeypatch, tmp_path, pdf_bytes):
+    net = FakeNet(monkeypatch)
+    with _real_service_client(monkeypatch, tmp_path, local="on") as (c, _):
+        startup = len(net.urls)
+        assert _upload(c, pdf_bytes).status_code == 201
+        first = [u for _, u in net.urls[startup:] if u.endswith("/api/version")]
+        assert len(first) == 1
+        assert _upload(c, pdf_bytes).status_code == 201
+        assert len([u for _, u in net.urls[startup:] if u.endswith("/api/version")]) == 2
+
+
+def test_api_mode_upload_makes_no_network_call(monkeypatch, tmp_path, pdf_bytes):
+    net = FakeNet(monkeypatch)
+    with _real_service_client(monkeypatch, tmp_path, local="off", openrouter_api_key="k") as (c, _):
+        assert _upload(c, pdf_bytes).status_code == 201
+        assert [u for _, u in net.urls if "/api/version" in u or "/api/v1/models" in u] == []
+
+
+def test_lmstudio_upload_records_detected_provider_and_model(monkeypatch, tmp_path, pdf_bytes):
+    FakeNet(monkeypatch, lm_models=[_VL, _EMBED])
+    with _real_service_client(monkeypatch, tmp_path, local="on", local_server="lmstudio") as (c, _):
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 201
+        assert (r.json()["provider"], r.json()["model"]) == ("lmstudio", "qwen-vl")
+        assert c.get(f"{_DOCS}/{r.json()['id']}").json()["provider"] == "lmstudio"
+
+
+def test_two_uploads_record_their_own_detected_model(monkeypatch, tmp_path, pdf_bytes):
+    net = FakeNet(monkeypatch, lm_models=[_VL])
+    with _real_service_client(monkeypatch, tmp_path, local="on", local_server="lmstudio") as (c, _):
+        first = _upload(c, pdf_bytes).json()
+        other = dict(_VL, key="other-vl")
+        net.lm_models = [other]
+        second = _upload(c, pdf_bytes).json()
+        assert first["model"] == "qwen-vl" and second["model"] == "other-vl"
+
+
+def test_blank_model_upload_is_treated_as_unset(monkeypatch, tmp_path, pdf_bytes):
+    FakeNet(monkeypatch, lm_models=[_VL])
+    with _real_service_client(monkeypatch, tmp_path, local="on", local_server="lmstudio") as (c, _):
+        r = c.post(
+            _DOCS, files={"file": ("b.pdf", pdf_bytes, "application/pdf")}, data={"model": "   "}
+        )
+        assert r.status_code == 201 and r.json()["model"] == "qwen-vl"
+        r = c.post(
+            _DOCS, files={"file": ("b.pdf", pdf_bytes, "application/pdf")}, data={"model": "mine"}
+        )
+        assert r.status_code == 201 and r.json()["model"] == "mine"
+
+
+def test_lmstudio_nothing_loaded_503_E7(monkeypatch, tmp_path, pdf_bytes):
+    FakeNet(monkeypatch, lm_models=[])
+    with _real_service_client(monkeypatch, tmp_path, local="on", local_server="lmstudio") as (c, _):
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 503
+        assert r.json()["detail"]["code"] == "LOCAL_MODEL_UNAVAILABLE"
+        assert "no model loaded" in r.json()["detail"]["message"]
+
+
+def test_lmstudio_only_embedding_503_E10(monkeypatch, tmp_path, pdf_bytes):
+    FakeNet(monkeypatch, lm_models=[_EMBED])
+    with _real_service_client(monkeypatch, tmp_path, local="on", local_server="lmstudio") as (c, _):
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 503
+        assert r.json()["detail"]["code"] == "LOCAL_MODEL_UNAVAILABLE"
+        assert "no vision model loaded" in r.json()["detail"]["message"]
+
+
+def test_local_server_down_503_E5(monkeypatch, tmp_path, pdf_bytes):
+    FakeNet(monkeypatch, refuse=True)
+    with _real_service_client(monkeypatch, tmp_path, local="on") as (c, _):
+        r = _upload(c, pdf_bytes)
+        assert r.status_code == 503
+        assert r.json()["detail"]["code"] == "LOCAL_SERVER_UNAVAILABLE"
+
+
+def test_no_worker_no_preflight(tmp_path):
+    """Without a worker nothing is recorded and ensure_ready is never called."""
+    from qalam.services.document_service import DocumentService
+
+    class Spy:
+        preflight_on_upload = True
+
+        def ensure_ready(self, requested=None):  # pragma: no cover - must not run
+            raise AssertionError("preflight ran without a worker")
+
+    service = DocumentService(None, None, Settings(storage_dir=tmp_path), worker=None)
+    assert asyncio.run(service._preflight(None)) is None
+    assert service._resolve_model("  m ") == (None, "m")
+
+
+def _startup_lines(caplog, settings_kwargs, tmp_path):
+    import qalam.main as main
+
+    service = OcrService(Settings(storage_dir=tmp_path, **settings_kwargs))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="qalam.main"):
+        asyncio.run(main._check_vision_backend(service))
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "qalam.main"]
+
+
+def test_startup_logs_backend_line_per_mode(monkeypatch, tmp_path, caplog):
+    FakeNet(monkeypatch, lm_models=[_VL])
+    cases = [
+        (dict(local="off", openrouter_api_key="sk-secret-9"),
+         "Vision backend: mode=api provider=openrouter url=https://openrouter.ai/api/v1 "
+         "model=qwen/qwen3-vl-235b-a22b-instruct rate_limit=20/min decided_by=QALAM_LOCAL"),
+        (dict(local="on"),
+         "Vision backend: mode=local provider=ollama url=http://localhost:11434 "
+         "model=qwen2.5vl:7b decided_by=QALAM_LOCAL"),
+        (dict(local="on", local_server="lmstudio"),
+         "Vision backend: mode=local provider=lmstudio url=http://localhost:1234 "
+         "model=qwen-vl (auto-detected) decided_by=QALAM_LOCAL"),
+        (dict(vision_provider="ollama"),
+         "Vision backend: mode=local provider=ollama url=http://localhost:11434 "
+         "model=qwen2.5vl:7b decided_by=VISION_PROVIDER"),
+        (dict(vision_provider="openrouter", openrouter_api_key="sk-secret-9"),
+         "Vision backend: mode=api provider=openrouter url=https://openrouter.ai/api/v1 "
+         "model=qwen/qwen3-vl-235b-a22b-instruct rate_limit=20/min decided_by=VISION_PROVIDER"),
+    ]
+    for kwargs, expected in cases:
+        lines = _startup_lines(caplog, kwargs, tmp_path)
+        assert ("INFO", expected) in lines, lines
+        assert "sk-secret-9" not in caplog.text
+
+
+def test_startup_error_line_names_env_var(monkeypatch, tmp_path, caplog):
+    net = FakeNet(monkeypatch, lm_models=[])
+    cases = [
+        (dict(local="off", openrouter_api_key=""), "OPENROUTER_API_KEY", "VISION_NOT_CONFIGURED"),
+        (dict(local="maybe"), "QALAM_LOCAL", "VISION_NOT_CONFIGURED"),
+        (dict(local="on", local_server="lmstudio"), "QALAM_LOCAL_MODEL", "LOCAL_MODEL_UNAVAILABLE"),
+    ]
+    for kwargs, var, code in cases:
+        lines = _startup_lines(caplog, kwargs, tmp_path)
+        errors = [m for lvl, m in lines if lvl == "ERROR"]
+        assert len(errors) == 1
+        assert errors[0].startswith(f"Vision backend not ready [{code}]: fix {var} in .env: ")
+        assert "documents will fail" not in errors[0]  # the switch is written
+    net.refuse = True
+    lines = _startup_lines(caplog, dict(local="on"), tmp_path)
+    errors = [m for lvl, m in lines if lvl == "ERROR"]
+    assert "fix QALAM_LOCAL_URL in .env" in errors[0]
+    assert ("INFO", "Vision backend: mode=local provider=ollama url=http://localhost:11434 "
+            "model=(not detected) decided_by=QALAM_LOCAL") in lines
+
+
+def test_startup_error_for_legacy_setup_says_uploads_still_accepted(monkeypatch, tmp_path, caplog):
+    FakeNet(monkeypatch)
+    lines = _startup_lines(
+        caplog, dict(vision_provider="openrouter", openrouter_api_key=""), tmp_path
+    )
+    errors = [m for lvl, m in lines if lvl == "ERROR"]
+    assert errors[0].endswith("(uploads are still accepted; documents will fail)")
+
+
+def test_startup_logs_W2_warning_both_variants(monkeypatch, tmp_path, caplog):
+    FakeNet(monkeypatch)
+    lines = _startup_lines(
+        caplog, dict(vision_provider="ollama", local_server="lmstudio"), tmp_path
+    )
+    assert ("WARNING", "QALAM_LOCAL_SERVER=lmstudio is ignored because QALAM_LOCAL is not set "
+            "(VISION_PROVIDER=ollama selects Ollama). Add QALAM_LOCAL=on to use it.") in lines
+    lines = _startup_lines(
+        caplog,
+        dict(vision_provider="ollama", local_server="lmstudio", local_url="http://gpu:1234"),
+        tmp_path,
+    )
+    warnings = [m for lvl, m in lines if lvl == "WARNING"]
+    assert len(warnings) == 1 and warnings[0].startswith(
+        "QALAM_LOCAL_URL=http://gpu:1234 is being used for Ollama"
+    )
+
+
+def test_app_starts_with_broken_config(monkeypatch, tmp_path):
+    """BR-6b: a bad QALAM_LOCAL does not stop the server."""
+    FakeNet(monkeypatch)
+    with _real_service_client(monkeypatch, tmp_path, local="maybe") as (c, _):
+        assert c.get("/health").json() == {"status": "ok"}

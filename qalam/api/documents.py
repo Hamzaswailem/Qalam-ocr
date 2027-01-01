@@ -78,7 +78,10 @@ _NOT_READY = {
         "background worker. Returns right away: poll the status endpoint to "
         "track progress. Non-PDF uploads are rejected. The optional `model` "
         "field picks the vision model for this document (for the provider the "
-        "server runs); omit it for the server default."
+        "server runs); omit it for the server default. When `QALAM_LOCAL` is set "
+        "in the server's configuration and the vision backend is not ready, the "
+        "upload returns 503 with `VISION_NOT_CONFIGURED`, `LOCAL_SERVER_UNAVAILABLE` "
+        "or `LOCAL_MODEL_UNAVAILABLE` and nothing is stored."
     ),
     responses={status.HTTP_400_BAD_REQUEST: _BAD_UPLOAD},
 )

@@ -14,6 +14,7 @@ translate those into the response envelope.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ from qalam.database.models import Document, DocumentStatus
 from qalam.repositories.document_repository import DocumentRepository
 from qalam.repositories.storage_repository import StorageRepository
 from qalam.services.markdown_service import MarkdownService
+from qalam.services.vision.target import VisionTarget
 from qalam.workers.ocr_worker import OcrWorker
 
 logger = get_logger(__name__)
@@ -92,6 +94,8 @@ class DocumentService:
         Raises:
             UnsupportedFileTypeError: The upload is not a PDF.
             FileTooLargeError: The upload exceeds the configured size cap.
+            VisionUnavailableError: ``QALAM_LOCAL`` is set and the vision backend
+                cannot run (no API key, server unreachable, no model); HTTP 503.
             StorageError: The file could not be written.
         """
         logger.debug(
@@ -100,6 +104,9 @@ class DocumentService:
         )
         self._validate_pdf_metadata(upload)
         self._validate_size(upload.size)  # fail fast when the size is known
+        # With QALAM_LOCAL written, refuse the upload now (503) when the vision backend
+        # cannot run, before anything is stored.
+        target = await self._preflight(model)
 
         document_id = uuid.uuid4()
         logger.info("Upload started: %s -> document %s", upload.filename, document_id)
@@ -123,7 +130,7 @@ class DocumentService:
             raise
 
         try:
-            provider, model = self._resolve_model(model)
+            provider, model = self._resolve_model(model, target)
             document = await self._repo.create(
                 document_id=document_id,
                 filename=upload.filename or f"{document_id}.pdf",
@@ -278,13 +285,35 @@ class DocumentService:
 
     # --- Model selection --------------------------------------------------
 
-    def _resolve_model(self, requested: str | None) -> tuple[str | None, str | None]:
+    async def _preflight(self, requested: str | None) -> "VisionTarget | None":
+        """Check the vision backend before accepting an upload (only when it applies).
+
+        Runs only with a worker and only when ``QALAM_LOCAL`` is written; legacy
+        setups keep accepting the upload and fail the document later. The blocking
+        check runs in a thread. Returns the target with the model this upload will use.
+        """
+        if self._worker is None:
+            return None
+        ocr = self._worker.ocr_service
+        ensure_ready = getattr(ocr, "ensure_ready", None)
+        if ensure_ready is None or not getattr(ocr, "preflight_on_upload", False):
+            return None
+        requested = (requested or "").strip() or None
+        return await asyncio.to_thread(ensure_ready, requested)
+
+    def _resolve_model(
+        self, requested: str | None, target: "VisionTarget | None" = None
+    ) -> tuple[str | None, str | None]:
         """(provider, model) to record for a new upload.
 
-        The provider is whatever the OCR service runs; the model is the
-        requested one or, when blank, the service default. Without a worker
-        nothing is recorded and the worker falls back to its defaults.
+        With a preflight `target`, both come from it (so concurrent uploads cannot
+        swap each other's detected model). Otherwise the provider is whatever the
+        OCR service runs; the model is the requested one or, when blank, the
+        service default. Without a worker nothing is recorded and the worker falls
+        back to its defaults.
         """
+        if target is not None:
+            return target.provider, target.model
         requested = (requested or "").strip() or None
         if self._worker is None:
             return None, requested

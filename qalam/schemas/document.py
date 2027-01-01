@@ -60,7 +60,7 @@ class DocumentStatusResponse(BaseModel):
         ge=0,
     )
     provider: str | None = Field(
-        default=None, description="Vision backend (`openrouter` or `ollama`), set at upload."
+        default=None, description="Vision backend (`openrouter`, `ollama`, `lmstudio` or `huggingface`), set at upload."
     )
     model: str | None = Field(
         default=None, description="Model this document is (or was) transcribed with."

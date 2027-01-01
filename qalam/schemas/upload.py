@@ -31,7 +31,7 @@ class UploadResponse(BaseModel):
     metadata: UploadMetadata
     provider: str | None = Field(
         default=None,
-        description="Vision backend this document will be transcribed with (`openrouter` / `ollama`).",
+        description="Vision backend this document will be transcribed with (`openrouter`, `ollama`, `lmstudio` or `huggingface`).",
     )
     model: str | None = Field(
         default=None,

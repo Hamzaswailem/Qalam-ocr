@@ -26,6 +26,11 @@ def _alias(name: str, *extra: str) -> AliasChoices:
     return AliasChoices(name, f"qalam_{name}", *extra)
 
 
+def is_set(value: str | None) -> bool:
+    """True when a setting was written explicitly: not ``None`` and not blank."""
+    return value is not None and value.strip() != ""
+
+
 # Project root = the directory that contains the `qalam/` package.
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -34,9 +39,9 @@ class Settings(BaseSettings):
     """Runtime settings for the OCR service.
 
     Storage and database are always local (SQLite + on-disk tree). Vision
-    inference is pluggable: OpenRouter (cloud, the default) or a local Ollama
-    instance — selected by ``vision_provider``. With ``ollama`` the service is
-    fully offline.
+    inference is pluggable: OpenRouter (cloud, the default) or a local model
+    server (Ollama, LM Studio or Hugging Face (TGI or vLLM)). ``QALAM_LOCAL=on|off`` is the one switch;
+    without it the older ``vision_provider`` decides.
     """
 
     model_config = SettingsConfigDict(
@@ -62,6 +67,16 @@ class Settings(BaseSettings):
     vision_provider: Literal["openrouter", "ollama"] = Field(
         default="openrouter", validation_alias=_alias("vision_provider")
     )
+
+    # --- Local/API switch ----------------------------------------------------
+    # Plain strings on purpose: they are parsed by
+    # `qalam.services.vision.target.resolve_vision_target`, so a typo gives a
+    # clear message naming the variable instead of a traceback at import time.
+    # Exactly `QALAM_`+name (no bare aliases). A blank value means "not set".
+    local: str | None = None  # QALAM_LOCAL: on|off (true/false/1/0)
+    local_server: str | None = None  # QALAM_LOCAL_SERVER: ollama|lmstudio|huggingface
+    local_url: str | None = None  # QALAM_LOCAL_URL: address of the local server
+    local_model: str | None = None  # QALAM_LOCAL_MODEL: model to use locally
 
     # --- OCR rendering (provider-independent) ------------------------------
     # 300 DPI: lower renders lose diacritic (tashkeel) detail.

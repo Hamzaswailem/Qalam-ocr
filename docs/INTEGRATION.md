@@ -31,8 +31,30 @@ Your app reaches it at `http://qalam:8000` over the Compose network. **Don't pub
 has no authentication, so anything that can reach it can upload, read and delete documents. Keep it on
 the private network and put your own auth in your app.
 
-Every setting is in [.env.example](../.env.example). To run fully offline, set
-`VISION_PROVIDER: ollama` and `QALAM_OLLAMA_URL` to your Ollama server.
+Every setting is in [.env.example](../.env.example). The switch between the cloud API and a local
+model server is `QALAM_LOCAL` (`off` or `on`). To keep pages on your own network, use a local server
+(Ollama, LM Studio or Hugging Face TGI/vLLM) on the Docker host. Inside a container the host is `host.docker.internal`, which
+needs `extra_hosts` (Docker 20.10+ on Linux):
+
+```yaml
+services:
+  qalam:
+    build: https://github.com/Hamzaswailem/Qalam-ocr.git#v0.1.0
+    environment:
+      QALAM_LOCAL: "on"
+      QALAM_LOCAL_SERVER: "lmstudio"                        # or ollama (default), or huggingface (TGI/vLLM, port 8080)
+      QALAM_LOCAL_URL: "http://host.docker.internal:1234"   # Ollama: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./qalam-storage:/app/storage
+```
+
+When `QALAM_LOCAL` is set and the chosen backend cannot run, `POST /api/v1/documents` answers 503
+with one of `VISION_NOT_CONFIGURED`, `LOCAL_SERVER_UNAVAILABLE` or `LOCAL_MODEL_UNAVAILABLE`, and
+stores nothing. The Python client raises these as `QalamError` with that `code`. Setups that do not set
+`QALAM_LOCAL` accept the upload and show the problem as a `failed` document. See the README section
+"Local mode".
 
 On Linux, the container runs as uid 1000. If it can't write to `./qalam-storage`, run
 `sudo chown -R 1000:1000 qalam-storage`.

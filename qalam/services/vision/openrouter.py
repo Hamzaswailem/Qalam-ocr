@@ -9,10 +9,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from qalam.core.config import Settings
-from qalam.core.exceptions import OcrError
+from qalam.core.exceptions import VisionConfigError
 from qalam.core.logging import get_logger
 from qalam.services.metrics import OcrRunMetrics
 from qalam.services.vision.base import VisionProvider, build_pooled_session
+from qalam.services.vision.chat_completions import (
+    build_messages,
+    decode_json,
+    extract_content,
+)
 from qalam.services.vision.retry import RetryPolicy, send_with_retries
 
 if TYPE_CHECKING:
@@ -29,9 +34,11 @@ class OpenRouterProvider(VisionProvider):
 
     def __init__(self, settings: Settings) -> None:
         if not settings.openrouter_api_key:
-            raise OcrError(
-                "OPENROUTER_API_KEY is not set. Add it to your environment or "
-                ".env file, or switch to the local backend with VISION_PROVIDER=ollama."
+            raise VisionConfigError(
+                "OPENROUTER_API_KEY is not set, so API mode cannot run. Add "
+                "OPENROUTER_API_KEY=<your key> to .env, or set QALAM_LOCAL=on to use a "
+                "local model server.",
+                env_var="OPENROUTER_API_KEY",
             )
         self._settings = settings
         self._url = settings.openrouter_base_url.rstrip("/") + "/chat/completions"
@@ -49,6 +56,10 @@ class OpenRouterProvider(VisionProvider):
             max_delay=settings.retry_max_delay,
         )
 
+    def check_ready(self, requested_model: str | None = None) -> str | None:
+        """API mode needs no network check: the key was verified in ``__init__``."""
+        return requested_model or self._settings.openrouter_model
+
     def transcribe(
         self,
         prompt: str,
@@ -62,18 +73,7 @@ class OpenRouterProvider(VisionProvider):
         model = model or self._settings.openrouter_model
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{image_b64}"},
-                        },
-                    ],
-                }
-            ],
+            "messages": build_messages(prompt, image_b64),
             # Greedy decoding for deterministic OCR; max_tokens caps a page that
             # falls into a repetition loop so it fails fast instead of hanging.
             # Deliberately NOT setting frequency_penalty: it penalizes the model
@@ -103,16 +103,7 @@ class OpenRouterProvider(VisionProvider):
             rate_limiter=rate_limiter,
         )
         logger.debug("openrouter response: HTTP %s", response.status_code)
-        try:
-            data = response.json()
-        except ValueError as exc:
-            # A 200 with a non-JSON body (HTML gateway page, empty/truncated
-            # body) would otherwise raise a bare JSONDecodeError that isn't an
-            # OcrError — wrap it so callers see a meaningful, catchable error.
-            snippet = (response.text or "")[:200].replace("\n", " ")
-            raise OcrError(
-                f"openrouter: non-JSON response body (HTTP {response.status_code}): {snippet!r}"
-            ) from exc
+        data = decode_json(response, "openrouter")
         content = self._extract_content(data)
         if metrics is not None:
             self._record_cost(data, metrics)
@@ -133,30 +124,5 @@ class OpenRouterProvider(VisionProvider):
 
     @staticmethod
     def _extract_content(data: dict[str, Any]) -> str:
-        """Pull the transcription out of a chat-completions response body.
-
-        OpenRouter can return HTTP 200 with an ``error`` object in the body
-        (e.g. when the upstream provider fails mid-request), so that case is
-        checked explicitly rather than trusting the status code alone.
-        """
-        if not isinstance(data, dict):
-            raise OcrError(f"openrouter: unexpected response type: {type(data).__name__}")
-        if "error" in data:
-            error = data["error"] or {}
-            message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
-            raise OcrError(f"openrouter: provider error: {message}")
-        try:
-            choice = data["choices"][0]
-            content = choice["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise OcrError(f"openrouter: malformed response: {exc}") from exc
-        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
-        if finish_reason == "length":
-            # The response was cut off at max_tokens mid-generation — otherwise
-            # indistinguishable from a genuinely short/complete page.
-            logger.warning(
-                "openrouter: response truncated at max_tokens (finish_reason=length, "
-                "%d chars) — page content may be incomplete",
-                len(content or ""),
-            )
-        return (content or "").strip()
+        """Pull the transcription out of a chat-completions response body."""
+        return extract_content(data, "openrouter")

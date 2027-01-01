@@ -59,7 +59,7 @@ class Document(Base):
     processing_time_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Total inference cost in USD for a cloud run; None for a local run.
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
-    # The vision backend ("openrouter" / "ollama") and the model this upload uses.
+    # The vision backend ("openrouter" / "ollama" / "lmstudio" / "huggingface") and the model this upload uses.
     provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # Total pages in the source PDF; recorded once OCR completes.

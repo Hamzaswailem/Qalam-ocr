@@ -86,3 +86,37 @@ class OcrCancelledError(OcrError):
     """
 
     code = "OCR_CANCELLED"
+
+
+class VisionUnavailableError(OcrError):
+    """The chosen vision backend cannot run (not configured, unreachable, no model).
+
+    Carries ``env_var``: the `.env` variable the operator should fix. It is used
+    in log lines; the HTTP envelope stays ``{"detail": {"code", "message"}}``.
+    Subclasses :class:`OcrError` so existing handlers keep working.
+    """
+
+    code = "VISION_UNAVAILABLE"
+    status_code = 503
+
+    def __init__(self, message: str, *, env_var: str) -> None:
+        super().__init__(message)
+        self.env_var = env_var
+
+
+class VisionConfigError(VisionUnavailableError):
+    """A setting is missing or invalid (no API key, bad switch, bad server or URL)."""
+
+    code = "VISION_NOT_CONFIGURED"
+
+
+class LocalServerUnavailableError(VisionUnavailableError):
+    """The local model server cannot be reached or does not accept Qalam's requests."""
+
+    code = "LOCAL_SERVER_UNAVAILABLE"
+
+
+class LocalModelUnavailableError(VisionUnavailableError):
+    """The local server has no usable vision model (none, several, or not vision)."""
+
+    code = "LOCAL_MODEL_UNAVAILABLE"

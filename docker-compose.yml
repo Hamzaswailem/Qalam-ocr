@@ -11,6 +11,9 @@
 #   docker compose up -d --build
 #   docker compose logs -f qalam
 #   docker compose down            # data stays in ./storage
+#
+# Cloud API or a local model server (Ollama, LM Studio, Hugging Face TGI/vLLM): set QALAM_LOCAL=off|on in
+# .env. See the README section "Local mode".
 services:
   qalam:
     build: .
@@ -19,6 +22,12 @@ services:
     ports:
       - "${QALAM_BIND_ADDRESS:-127.0.0.1}:${QALAM_HOST_PORT:-8000}:8000"
     environment:
+      # The switch: off = cloud API, on = local model server. Empty = not set
+      # (then VISION_PROVIDER below decides, as in older setups).
+      QALAM_LOCAL: "${QALAM_LOCAL:-}"
+      QALAM_LOCAL_SERVER: "${QALAM_LOCAL_SERVER:-}"
+      QALAM_LOCAL_URL: "${QALAM_LOCAL_URL:-}"
+      QALAM_LOCAL_MODEL: "${QALAM_LOCAL_MODEL:-}"
       VISION_PROVIDER: "${VISION_PROVIDER:-openrouter}"
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
       OPENROUTER_MODEL: "${OPENROUTER_MODEL:-qwen/qwen3-vl-235b-a22b-instruct}"
@@ -34,10 +43,12 @@ services:
     # The image runs as uid 1000. If the container can't write to ./storage on a
     # Linux host, run `sudo chown -R 1000:1000 storage`.
 
-    # --- Fully offline (Ollama on the Docker host) -------------------------
-    #   environment:
-    #     VISION_PROVIDER: "ollama"
-    #     QALAM_OLLAMA_URL: "http://host.docker.internal:11434/api/generate"
-    #     QALAM_OLLAMA_MODEL: "qwen2.5vl:7b"
-    #   extra_hosts:
-    #     - "host.docker.internal:host-gateway"
+    # Lets the container reach a model server on the Docker host (Ollama, LM
+    # Studio, Hugging Face TGI or vLLM) at host.docker.internal. Needs Docker 20.10+ on Linux; Docker Desktop
+    # has the name already. Example .env for LM Studio on the host:
+    #   QALAM_LOCAL=on
+    #   QALAM_LOCAL_SERVER=lmstudio
+    #   QALAM_LOCAL_URL=http://host.docker.internal:1234
+    # For TGI or vLLM use QALAM_LOCAL_SERVER=huggingface and port 8080.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

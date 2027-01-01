@@ -38,7 +38,7 @@
           "Documents"
         ],
         "summary": "Upload a PDF for OCR",
-        "description": "Accept a single PDF via multipart/form-data, store it locally, create a `queued` document record, and immediately schedule OCR on the background worker. Returns right away: poll the status endpoint to track progress. Non-PDF uploads are rejected. The optional `model` field picks the vision model for this document (for the provider the server runs); omit it for the server default.",
+        "description": "Accept a single PDF via multipart/form-data, store it locally, create a `queued` document record, and immediately schedule OCR on the background worker. Returns right away: poll the status endpoint to track progress. Non-PDF uploads are rejected. The optional `model` field picks the vision model for this document (for the provider the server runs); omit it for the server default. When `QALAM_LOCAL` is set in the server's configuration and the vision backend is not ready, the upload returns 503 with `VISION_NOT_CONFIGURED`, `LOCAL_SERVER_UNAVAILABLE` or `LOCAL_MODEL_UNAVAILABLE` and nothing is stored.",
         "operationId": "upload_document_api_v1_documents_post",
         "requestBody": {
           "required": true,
@@ -811,7 +811,7 @@
               }
             ],
             "title": "Provider",
-            "description": "Vision backend (`openrouter` or `ollama`), set at upload."
+            "description": "Vision backend (`openrouter`, `ollama`, `lmstudio` or `huggingface`), set at upload."
           },
           "model": {
             "anyOf": [
@@ -1036,7 +1036,7 @@
               }
             ],
             "title": "Provider",
-            "description": "Vision backend this document will be transcribed with (`openrouter` / `ollama`)."
+            "description": "Vision backend this document will be transcribed with (`openrouter`, `ollama`, `lmstudio` or `huggingface`)."
           },
           "model": {
             "anyOf": [
